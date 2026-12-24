@@ -331,7 +331,7 @@ public sealed class BackupServiceTests
                 var databaseEntry = archive.CreateEntry("data.db");
                 await using (var output = databaseEntry.Open())
                     await output.WriteAsync(databaseCopy.ToArray());
-                var attachmentEntry = archive.CreateEntry("attachments/..\\\\escape.hatt");
+                var attachmentEntry = archive.CreateEntry("attachments/..\\escape.hatt");
                 await using (var output = attachmentEntry.Open())
                     await output.WriteAsync(attachmentBytes);
             }
