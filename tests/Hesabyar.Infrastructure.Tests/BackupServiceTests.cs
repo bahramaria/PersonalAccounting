@@ -304,7 +304,7 @@ public sealed class BackupServiceTests
                 archive.CreateEntry("data.db");
             }
 
-            var magic = Encoding.ASCII.GetBytes("HESABYAR-BAKUP-1\\n");
+            var magic = Encoding.ASCII.GetBytes("HESABYAR-BAKUP-1\n");
             var header = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 encrypted = false, iterations = 0, salt = (string?)null,
