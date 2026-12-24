@@ -1,4 +1,8 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Hesabyar.Domain.Accounts;
 using Hesabyar.Infrastructure.Persistence;
 using Hesabyar.Infrastructure.Persistence.Entities;
@@ -273,6 +277,84 @@ public sealed class BackupServiceTests
         }
         finally
         {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task InspectBackup_RejectsCrossPlatformAttachmentPathTraversal()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "HesabyarBackupTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var databasePath = Path.Combine(directory, "hesabyar.db");
+        var backupPath = Path.Combine(directory, "valid.hbak");
+        var maliciousBackupPath = Path.Combine(directory, "malicious.hbak");
+        var attachmentsDirectory = Path.Combine(directory, "attachments");
+        Directory.CreateDirectory(attachmentsDirectory);
+        var storedName = Guid.NewGuid().ToString("N") + ".hatt";
+        var attachmentBytes = RandomNumberGenerator.GetBytes(128);
+        await File.WriteAllBytesAsync(Path.Combine(attachmentsDirectory, storedName), attachmentBytes);
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath, ForeignKeys = true, Pooling = false
+        }.ToString();
+        var factory = new TestDbContextFactory(connectionString);
+        var service = new BackupService(factory, databasePath, TimeProvider.System,
+            attachmentsDirectory: attachmentsDirectory);
+        try
+        {
+            await using (var db = factory.CreateDbContext())
+                await db.Database.MigrateAsync();
+            await service.CreateBackupAsync(backupPath);
+
+            var backupBytes = await File.ReadAllBytesAsync(backupPath);
+            const string magic = "HESABYAR-BAKUP-1\\n";
+            var magicBytes = Encoding.ASCII.GetBytes(magic);
+            var headerLength = BitConverter.ToInt32(backupBytes, magicBytes.Length);
+            var payloadOffset = magicBytes.Length + sizeof(int) + headerLength;
+            using var sourceStream = new MemoryStream(backupBytes, payloadOffset,
+                backupBytes.Length - payloadOffset, writable: false);
+            using var sourceArchive = new ZipArchive(sourceStream, ZipArchiveMode.Read);
+            using var manifestStream = sourceArchive.GetEntry("manifest.json")!.Open();
+            var manifestNode = JsonNode.Parse(manifestStream)!;
+            manifestNode["attachments"]![0]!["storedFileName"] = "..\\\\escape.hatt";
+            using var databaseStream = sourceArchive.GetEntry("data.db")!.Open();
+            using var databaseCopy = new MemoryStream();
+            await databaseStream.CopyToAsync(databaseCopy);
+
+            using var archiveStream = new MemoryStream();
+            using (var archive = new ZipArchive(archiveStream, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var manifestEntry = archive.CreateEntry("manifest.json");
+                await using (var output = manifestEntry.Open())
+                    await JsonSerializer.SerializeAsync(output, manifestNode);
+                var databaseEntry = archive.CreateEntry("data.db");
+                await using (var output = databaseEntry.Open())
+                    await output.WriteAsync(databaseCopy.ToArray());
+                var attachmentEntry = archive.CreateEntry("attachments/..\\\\escape.hatt");
+                await using (var output = attachmentEntry.Open())
+                    await output.WriteAsync(attachmentBytes);
+            }
+
+            var envelopeHeader = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                encrypted = false, iterations = 0, salt = (string?)null,
+                nonce = (string?)null, tag = (string?)null
+            });
+            await using (var output = File.Create(maliciousBackupPath))
+            {
+                await output.WriteAsync(magicBytes);
+                await output.WriteAsync(BitConverter.GetBytes(envelopeHeader.Length));
+                await output.WriteAsync(envelopeHeader);
+                await output.WriteAsync(archiveStream.ToArray());
+            }
+
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                service.InspectBackupAsync(maliciousBackupPath));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
             if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
         }
     }
