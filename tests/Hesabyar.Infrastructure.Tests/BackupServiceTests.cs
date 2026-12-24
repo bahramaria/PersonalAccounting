@@ -308,7 +308,7 @@ public sealed class BackupServiceTests
             await service.CreateBackupAsync(backupPath);
 
             var backupBytes = await File.ReadAllBytesAsync(backupPath);
-            const string magic = "HESABYAR-BAKUP-1\\n";
+            const string magic = "HESABYAR-BAKUP-1\n";
             var magicBytes = Encoding.ASCII.GetBytes(magic);
             var headerLength = BitConverter.ToInt32(backupBytes, magicBytes.Length);
             var payloadOffset = magicBytes.Length + sizeof(int) + headerLength;
@@ -317,7 +317,7 @@ public sealed class BackupServiceTests
             using var sourceArchive = new ZipArchive(sourceStream, ZipArchiveMode.Read);
             using var manifestStream = sourceArchive.GetEntry("manifest.json")!.Open();
             var manifestNode = JsonNode.Parse(manifestStream)!;
-            manifestNode["attachments"]![0]!["storedFileName"] = "..\\\\escape.hatt";
+            manifestNode["attachments"]![0]!["storedFileName"] = "..\\escape.hatt";
             using var databaseStream = sourceArchive.GetEntry("data.db")!.Open();
             using var databaseCopy = new MemoryStream();
             await databaseStream.CopyToAsync(databaseCopy);
