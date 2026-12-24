@@ -282,6 +282,51 @@ public sealed class BackupServiceTests
     }
 
     [Fact]
+    public async Task InspectBackup_RejectsOversizedManifestBeforeDeserialization()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "HesabyarBackupTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var databasePath = Path.Combine(directory, "hesabyar.db");
+        var backupPath = Path.Combine(directory, "oversized-manifest.hbak");
+        var factory = new TestDbContextFactory(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath, Pooling = false
+        }.ToString());
+        var service = new BackupService(factory, databasePath, TimeProvider.System);
+        try
+        {
+            using var archiveStream = new MemoryStream();
+            using (var archive = new ZipArchive(archiveStream, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var manifestEntry = archive.CreateEntry("manifest.json");
+                await using (var output = manifestEntry.Open())
+                    await output.WriteAsync(Encoding.UTF8.GetBytes(new string(' ', 1024 * 1024 + 1)));
+                archive.CreateEntry("data.db");
+            }
+
+            var magic = Encoding.ASCII.GetBytes("HESABYAR-BAKUP-1\\n");
+            var header = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                encrypted = false, iterations = 0, salt = (string?)null,
+                nonce = (string?)null, tag = (string?)null
+            });
+            await using (var output = File.Create(backupPath))
+            {
+                await output.WriteAsync(magic);
+                await output.WriteAsync(BitConverter.GetBytes(header.Length));
+                await output.WriteAsync(header);
+                await output.WriteAsync(archiveStream.ToArray());
+            }
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => service.InspectBackupAsync(backupPath));
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task InspectBackup_RejectsCrossPlatformAttachmentPathTraversal()
     {
         var directory = Path.Combine(Path.GetTempPath(), "HesabyarBackupTests", Guid.NewGuid().ToString("N"));
