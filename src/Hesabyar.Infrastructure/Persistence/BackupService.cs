@@ -24,6 +24,8 @@ public sealed class BackupService(
     private const int NonceSize = 12;
     private const int TagSize = 16;
     private const int MaximumBackupSize = 512 * 1024 * 1024;
+    private const int MaximumManifestSize = 1024 * 1024;
+    private const int MaximumArchiveEntries = 1002;
     private const string DatabaseEntryName = "data.db";
     private const string AttachmentEntryPrefix = "attachments/";
     private readonly string? _attachmentsDirectory = attachmentsDirectory;
@@ -481,12 +483,17 @@ public sealed class BackupService(
     private static async Task<BackupManifest> ReadManifestAsync(ZipArchive archive, CancellationToken cancellationToken)
     {
         var entries = archive.Entries;
-        if (entries.Count(x => x.FullName == ManifestEntryName) != 1 ||
+        if (entries.Count > MaximumArchiveEntries ||
+            entries.Count(x => x.FullName == ManifestEntryName) != 1 ||
             entries.Count(x => x.FullName == DatabaseEntryName) != 1 ||
             entries.Any(x => x.FullName != ManifestEntryName && x.FullName != DatabaseEntryName &&
                 !x.FullName.StartsWith(AttachmentEntryPrefix, StringComparison.Ordinal)))
             throw new InvalidDataException("Backup archive contents are invalid.");
+
         var entry = archive.GetEntry(ManifestEntryName)!;
+        if (entry.Length <= 0 || entry.Length > MaximumManifestSize)
+            throw new InvalidDataException("Backup manifest size is invalid.");
+
         await using var input = entry.Open();
         var manifest = await JsonSerializer.DeserializeAsync<BackupManifest>(input, JsonOptions, cancellationToken);
         if (manifest is null || (manifest.FormatVersion < 1 || manifest.FormatVersion > FormatVersion) ||
