@@ -566,8 +566,7 @@ public sealed class BackupService(
         long totalBytes = 0;
         foreach (var item in declared)
         {
-            if (Path.GetFileName(item.StoredFileName) != item.StoredFileName ||
-                !item.StoredFileName.EndsWith(".hatt", StringComparison.Ordinal) ||
+            if (!IsValidStoredAttachmentFileName(item.StoredFileName) ||
                 item.SizeBytes <= 0 || item.SizeBytes > 15 * 1024 * 1024 ||
                 !names.Add(item.StoredFileName))
                 throw new InvalidDataException("Backup attachment metadata is invalid.");
@@ -601,7 +600,7 @@ public sealed class BackupService(
         {
             cancellationToken.ThrowIfCancellationRequested();
             var name = Path.GetFileName(file);
-            if (Path.GetFileNameWithoutExtension(name).Length != 32)
+            if (!IsValidStoredAttachmentFileName(name))
                 throw new InvalidDataException("Attachment storage file name is invalid.");
             var info = new FileInfo(file);
             if (info.Length <= 0 || info.Length > 15 * 1024 * 1024)
@@ -612,6 +611,11 @@ public sealed class BackupService(
         }
         return result;
     }
+
+    private static bool IsValidStoredAttachmentFileName(string name) =>
+        name.Length == 37 &&
+        name.EndsWith(".hatt", StringComparison.Ordinal) &&
+        Guid.TryParseExact(name[..32], "N", out _);
 
     private sealed record BackupAttachment(string StoredFileName, long SizeBytes, string Sha256);
     private sealed record BackupAttachmentBytes(string Name, byte[] Bytes);
