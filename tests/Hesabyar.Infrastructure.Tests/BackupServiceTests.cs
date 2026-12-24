@@ -372,6 +372,64 @@ public sealed class BackupServiceTests
         }
     }
 
+    [Fact]
+    public async Task RestoreBackup_WhenDatabaseInstallFails_RestoresOriginalAttachments()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "HesabyarBackupTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var databasePath = Path.Combine(directory, "hesabyar.db");
+        var backupPath = Path.Combine(directory, "rollback-with-attachments.hbak");
+        var attachmentsDirectory = Path.Combine(directory, "attachments");
+        Directory.CreateDirectory(attachmentsDirectory);
+        var storedName = Guid.NewGuid().ToString("N") + ".hatt";
+        var backupAttachmentBytes = RandomNumberGenerator.GetBytes(256);
+        var currentAttachmentBytes = RandomNumberGenerator.GetBytes(512);
+        var attachmentPath = Path.Combine(attachmentsDirectory, storedName);
+        await File.WriteAllBytesAsync(attachmentPath, backupAttachmentBytes);
+        var connectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath, ForeignKeys = true, Pooling = false
+        }.ToString();
+        var factory = new TestDbContextFactory(connectionString);
+        var fileOperations = new FailingRestoreMoveOperations(databasePath);
+        var service = new BackupService(factory, databasePath, TimeProvider.System,
+            fileOperations: fileOperations, attachmentsDirectory: attachmentsDirectory);
+        try
+        {
+            await using (var db = factory.CreateDbContext())
+            {
+                await db.Database.MigrateAsync();
+                db.Accounts.Add(new DbAccount
+                { Name = "Original", Type = AccountType.Asset, Kind = AccountKind.Cash, CurrencyCode = "IRR" });
+                await db.SaveChangesAsync();
+            }
+
+            await service.CreateBackupAsync(backupPath, "rollback password");
+            await File.WriteAllBytesAsync(attachmentPath, currentAttachmentBytes);
+            await using (var db = factory.CreateDbContext())
+            {
+                var account = await db.Accounts.SingleAsync();
+                account.Name = "Current";
+                await db.SaveChangesAsync();
+            }
+            SqliteConnection.ClearAllPools();
+
+            await Assert.ThrowsAsync<IOException>(() =>
+                service.RestoreBackupAsync(backupPath, "rollback password"));
+
+            await using var restored = factory.CreateDbContext();
+            Assert.Equal("Current", await restored.Accounts.Select(x => x.Name).SingleAsync());
+            Assert.Equal(currentAttachmentBytes, await File.ReadAllBytesAsync(attachmentPath));
+            Assert.Empty(Directory.GetDirectories(directory, "attachments.*.rollback"));
+            Assert.True(fileOperations.FailureInjected);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+        }
+    }
+
     private sealed class FailingRestoreMoveOperations(string databasePath) : IBackupFileOperations
     {
         public bool FailureInjected { get; private set; }
